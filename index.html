@@ -306,4 +306,317 @@
     function renderMap() {
       lineLayer.clearLayers();
       busLayer.clearLayers();
-      const flows =
+      const flows = state.solution ? state.solution.lineFlows : {};
+
+      state.data.lines.forEach(line => {
+        const a = state.busMap.get(line.from);
+        const b = state.busMap.get(line.to);
+        if (!a || !b) return;
+        const isOpen = state.openLines.has(line.id);
+        const flowInfo = flows[line.id] || { mw: 0, ratio: 0, status: isOpen ? "OPEN" : "OK" };
+        const focused = lineInFocus(line, a, b);
+
+        let color = kvColor(line, a, b);
+        if (isOpen) color = "#475569";
+        else if (flowInfo.status === "STE") color = "#ef4444";
+        else if (flowInfo.status === "LTE") color = "#f59e0b";
+
+        const coords = Array.isArray(line.path) && line.path.length >= 2
+          ? line.path
+          : [[a.lat, a.lon], [b.lat, b.lon]];
+
+        const poly = L.polyline(coords, {
+          color,
+          weight: isOpen ? 2 : (flowInfo.status !== "OK" ? 4.2 : (line.area === "EXTERNAL" ? 3 : 2.5)),
+          opacity: focused ? (isOpen ? 0.45 : 0.92) : 0.16,
+          dashArray: isOpen ? "4 6" : (line.kind === "dc" ? "8 5" : null)
+        });
+        poly.on("click", () => { state.selected = { type: "line", item: line }; setTab("Inspector"); renderInspector(); });
+        poly.bindTooltip(`${line.id}: ${line.from} ↔ ${line.to} (${isOpen ? "OPEN" : Math.round(flowInfo.mw) + " MW / " + line.normMW + " norm"})`, { sticky: true });
+        poly.addTo(lineLayer);
+      });
+
+      state.data.buses.forEach(bus => {
+        const focused = state.areaFocus === "ALL" || bus.area === state.areaFocus;
+        const isExt = bus.area === "EXTERNAL";
+        const areaColor = (state.data.areas[bus.area] && state.data.areas[bus.area].color) || "#94a3b8";
+        const busState = state.solution && state.solution.busState[bus.id];
+        const energized = busState ? busState.energized : true;
+
+        const marker = L.circleMarker([bus.lat, bus.lon], {
+          radius: bus.blackstart ? 7.5 : (isExt ? 6 : 5.5),
+          fillColor: !energized ? "#334155" : (bus.blackstart ? "#10b981" : (isExt ? "#e2e8f0" : areaColor)),
+          color: bus.blackstart ? "#d1fae5" : "#0b1120",
+          weight: bus.blackstart ? 2 : 1.5,
+          fillOpacity: focused ? (energized ? 0.95 : 0.4) : 0.18,
+          opacity: focused ? 1 : 0.2
+        });
+        marker.on("click", () => { state.selected = { type: "bus", item: bus }; setTab("Inspector"); renderInspector(); });
+        if (state.showLabels && focused) {
+          marker.bindTooltip(bus.id, { permanent: true, direction: "top", offset: [0, -6], className: "bus-label" });
+        } else {
+          marker.bindTooltip(`${bus.id} — ${bus.name} (${bus.kv} kV)`);
+        }
+        marker.addTo(busLayer);
+      });
+    }
+
+    function tickFlows() {
+      flowLayer.clearLayers();
+      if (!state.data || !state.showFlows || !state.solution) return;
+      flowPhase = (flowPhase + 0.015) % 1;
+
+      state.data.lines.forEach((line, idx) => {
+        if (state.openLines.has(line.id)) return;
+        const flowInfo = state.solution.lineFlows[line.id];
+        if (!flowInfo || !flowInfo.energized) return;
+        const a = state.busMap.get(line.from);
+        const b = state.busMap.get(line.to);
+        if (!a || !b || !lineInFocus(line, a, b)) return;
+
+        const dir = flowInfo.mw >= 0 ? 1 : -1;
+        const rawT = (flowPhase * dir + (idx * 0.17)) % 1;
+        const t = rawT < 0 ? rawT + 1 : rawT;
+        const lat = a.lat + (b.lat - a.lat) * t;
+        const lon = a.lon + (b.lon - a.lon) * t;
+        L.circleMarker([lat, lon], {
+          radius: 2.2, fillColor: "#f8fafc", color: kvColor(line, a, b),
+          weight: 1, fillOpacity: 0.9, interactive: false
+        }).addTo(flowLayer);
+      });
+    }
+
+    function renderInspector() {
+      const el = document.getElementById("paneInspector");
+      if (!state.selected) {
+        el.innerHTML = `<div style="color:var(--muted); font-size:0.84rem; line-height:1.5;">Select a bus or line on the map or in <strong>Buses</strong> to inspect flows, OFO impacts, and breakers.</div>`;
+        return;
+      }
+
+      if (state.selected.type === "bus") {
+        const b = state.selected.item;
+        const bs = state.solution ? state.solution.busState[b.id] : null;
+        const conns = state.data.lines.filter(l => l.from === b.id || l.to === b.id);
+        el.innerHTML = `
+          <div style="font-size:1rem; font-weight:700;">${b.id} — ${b.name}</div>
+          <div>
+            <span class="tag">${b.area}</span><span class="tag">${b.kv} kV</span>
+            ${b.blackstart ? '<span class="tag bs">BLACKSTART</span>' : ""}
+            ${b.gasCorridor ? `<span class="tag gas">${b.gasCorridor} (${state.gasCapsPct[b.gasCorridor] ?? 100}%)</span>` : ""}
+          </div>
+          <div class="kv-grid">
+            <div class="kv-box"><div class="lbl">Island / Freq</div><div class="val">${bs ? `${bs.islandId} • ${bs.freqHz.toFixed(2)} Hz` : "—"}</div></div>
+            <div class="kv-box"><div class="lbl">Effective Gen</div><div class="val">${bs ? Math.round(bs.effectiveGenMW) : b.genMW} / ${b.maxGenMW} MW</div></div>
+            <div class="kv-box"><div class="lbl">Served / Shed Load</div><div class="val">${bs ? `${Math.round(bs.servedLoadMW)} / ${Math.round(bs.shedLoadMW)} MW` : "—"}</div></div>
+            <div class="kv-box"><div class="lbl">Est. Voltage</div><div class="val">${bs ? `${bs.voltagePu.toFixed(2)} pu` : "—"}</div></div>
+          </div>
+          <div style="margin-top:12px; font-size:0.78rem; color:var(--muted); font-weight:600;">CONNECTED LINES (${conns.length})</div>
+          <div style="display:grid; gap:5px; margin-top:6px;">
+            ${conns.map(l => {
+              const op = state.openLines.has(l.id);
+              const f = state.solution && state.solution.lineFlows[l.id];
+              return `<button type="button" onclick="window.toggleLine('${l.id}')" style="text-align:left; font-size:0.76rem; border-color:${op ? '#ef4444' : '#334155'}">
+                <strong>${l.id}</strong> ${l.from} ↔ ${l.to} • ${op ? '<span style="color:#f87171">OPEN</span>' : `<span style="color:#4ade80">${Math.round(f ? f.mw : 0)} MW</span>`}
+              </button>`;
+            }).join("")}
+          </div>
+        `;
+      } else {
+        const l = state.selected.item;
+        const isOpen = state.openLines.has(l.id);
+        const f = state.solution && state.solution.lineFlows[l.id];
+        el.innerHTML = `
+          <div style="font-size:1rem; font-weight:700;">${l.name || `${l.id}: ${l.from} ↔ ${l.to}`}</div>
+          <div>
+            <span class="tag ${l.kind === 'dc' ? 'dc' : ''}">${l.kind.toUpperCase()}</span><span class="tag">${l.area}</span>
+            ${l.syncRequired ? '<span class="tag bs">SYNC REQUIRED</span>' : ""}
+          </div>
+          <div class="kv-grid">
+            <div class="kv-box"><div class="lbl">Status / Rating</div><div class="val">${isOpen ? "OPEN" : (f ? f.status : "OK")}</div></div>
+            <div class="kv-box"><div class="lbl">Flow / Loading</div><div class="val">${isOpen ? "0 MW" : `${Math.round(f ? f.mw : 0)} MW (${Math.round((f ? f.ratio : 0) * 100)}%)`}</div></div>
+            <div class="kv-box"><div class="lbl">Normal Limit</div><div class="val">${l.normMW} MW</div></div>
+            <div class="kv-box"><div class="lbl">LTE / STE</div><div class="val">${l.lteMW} / ${l.steMW} MW</div></div>
+          </div>
+          <button type="button" class="line-btn ${isOpen ? 'closed' : 'open'}" onclick="window.toggleLine('${l.id}')">
+            ${isOpen ? "Close / Energize Line" : "Trip / Open Line"}
+          </button>
+        `;
+      }
+    }
+
+    function renderDirectory() {
+      const list = document.getElementById("busList");
+      const matches = state.data.buses.filter(b => {
+        if (state.areaFocus !== "ALL" && b.area !== state.areaFocus) return false;
+        if (state.roleFilter !== "ALL" && b.role !== state.roleFilter) return false;
+        if (state.searchQuery && !`${b.id} ${b.name} ${b.area} ${b.gasCorridor || ""}`.toLowerCase().includes(state.searchQuery)) return false;
+        return true;
+      });
+      list.innerHTML = matches.map(b => {
+        const sel = state.selected && state.selected.type === "bus" && state.selected.item.id === b.id;
+        return `<div class="row ${sel ? 'selected' : ''}" onclick="window.selectBus('${b.id}')">
+          <div><strong>${b.id}</strong> ${b.name} <span class="tag">${b.area}</span>${b.blackstart ? '<span class="tag bs">BS</span>' : ""}</div>
+          <div style="color:var(--muted); font-size:0.74rem;">${b.kv} kV • ${b.fuel}${b.gasCorridor ? ` • ${b.gasCorridor}` : ""}</div>
+        </div>`;
+      }).join("");
+    }
+
+    function renderOfo() {
+      const el = document.getElementById("paneOfo");
+      el.innerHTML = CORRIDORS.map(c => `
+        <div class="ofo-row">
+          <div><strong>${c}</strong><div style="color:var(--muted); font-size:0.72rem;">Gas unit output cap (%)</div></div>
+          <input type="number" min="0" max="100" step="5" value="${state.gasCapsPct[c] ?? 100}" onchange="window.setOfo('${c}', this.value)" />
+        </div>
+      `).join("");
+    }
+
+    function setTab(name) {
+      const mapTabs = {
+        Inspector: "paneInspector",
+        Directory: "paneDirectory",
+        Ofo: "paneOfo",
+        Scenario: "paneScenario"
+      };
+      ["Inspector", "Directory", "Ofo", "Scenario"].forEach(t => {
+        document.getElementById("tab" + t).classList.toggle("active", t === name);
+        document.getElementById(mapTabs[t]).style.display = t === name ? "block" : "none";
+      });
+    }
+
+    function currentSessionPayload() {
+      return {
+        exportedAt: new Date().toISOString(),
+        openLines: Array.from(state.openLines),
+        gasCapsPct: { ...state.gasCapsPct },
+        scenario: state.scenario,
+        finalSolution: state.solution
+      };
+    }
+
+    function renderScenarioPane() {
+      const sc = state.scenario || {};
+      const br = sc.briefing || {};
+      const turnNum = state.activeTurn || 1;
+      const turnObj = (sc.turns || []).find(t => t.turn === turnNum) || {};
+
+      document.getElementById("scenarioMeta").innerHTML =
+        `<strong>${sc.title || "Untitled"}</strong> (${sc.mode || "seminar"})<br>` +
+        `Headline: ${br.headline || "—"} • Queue logs in Turn ${turnNum}: ${(turnObj.queueUpdates || []).length}`;
+
+      const qList = document.getElementById("guidedQuestionsList");
+      const qs = turnObj.guidedQuestions || [];
+      qList.innerHTML = qs.length
+        ? qs.map(q => `<div class="row" style="cursor:default;">${q}</div>`).join("")
+        : `<div style="color:var(--muted);">No guided questions in this turn JSON.</div>`;
+    }
+
+    function applyTurnInjects(turnNum) {
+      const sc = state.scenario;
+      if (!sc || !Array.isArray(sc.turns)) return;
+      const turnObj = sc.turns.find(t => t.turn === turnNum);
+      if (!turnObj || !turnObj.injects) return;
+
+      const inj = turnObj.injects;
+      (inj.lineTrips || []).forEach(lineId => state.openLines.add(lineId));
+      (inj.gasOfos || []).forEach(ofo => {
+        if (ofo.corridor && typeof ofo.capPct === "number") {
+          state.gasCapsPct[ofo.corridor] = Math.max(0, Math.min(100, ofo.capPct));
+        }
+      });
+
+      renderOfo();
+      renderScenarioPane();
+      solveAndRender();
+    }
+
+    window.selectBus = id => { const b = state.busMap.get(id); if (b) { state.selected = { type: "bus", item: b }; setTab("Inspector"); renderInspector(); renderDirectory(); } };
+    window.toggleLine = id => { if (state.openLines.has(id)) state.openLines.delete(id); else state.openLines.add(id); solveAndRender(); };
+    window.setOfo = (corridor, val) => { state.gasCapsPct[corridor] = Math.max(0, Math.min(100, Number(val) || 0)); solveAndRender(); };
+
+    async function init() {
+      const statusEl = document.getElementById("status");
+      try {
+        const res = await fetch("data/npcc_bmps_50bus.json", { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching data/npcc_bmps_50bus.json`);
+        state.data = await res.json();
+        if (!Array.isArray(state.data.buses) || !Array.isArray(state.data.lines)) {
+          throw new Error("JSON missing buses or lines array");
+        }
+        state.data.buses.forEach(b => state.busMap.set(b.id, b));
+        const extCount = state.data.buses.filter(b => b.area === "EXTERNAL").length;
+        statusEl.textContent = `${state.data.buses.length - extCount} BMPS + ${extCount} External • ${state.data.lines.length} Lines/Ties`;
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = `Load error: ${err.message}`;
+        statusEl.style.color = "var(--crit)";
+        document.getElementById("paneInspector").innerHTML =
+          `<div style="color:var(--crit);font-size:0.84rem;line-height:1.5;">Failed to initialize topology:<br><code>${err.message}</code></div>`;
+        return;
+      }
+
+      const areaSel = document.getElementById("areaFilter");
+      Object.keys(state.data.areas || {}).forEach(id => {
+        const opt = document.createElement("option"); opt.value = id; opt.textContent = `Focus: ${id}`; areaSel.appendChild(opt);
+      });
+
+      areaSel.onchange = e => { state.areaFocus = e.target.value; renderMap(); renderDirectory(); };
+      document.getElementById("roleFilter").onchange = e => { state.roleFilter = e.target.value; renderDirectory(); };
+      document.getElementById("searchBox").oninput = e => { state.searchQuery = e.target.value.toLowerCase().trim(); renderDirectory(); };
+      document.getElementById("toggleLabels").onclick = e => { state.showLabels = !state.showLabels; e.target.classList.toggle("active", state.showLabels); renderMap(); };
+      document.getElementById("toggleFlows").onclick = e => { state.showFlows = !state.showFlows; e.target.classList.toggle("active", state.showFlows); tickFlows(); };
+      document.getElementById("resetLines").onclick = () => { state.openLines.clear(); solveAndRender(); };
+      document.getElementById("tabInspector").onclick = () => setTab("Inspector");
+      document.getElementById("tabDirectory").onclick = () => setTab("Directory");
+      document.getElementById("tabOfo").onclick = () => { setTab("Ofo"); renderOfo(); };
+      document.getElementById("tabScenario").onclick = () => { setTab("Scenario"); renderScenarioPane(); };
+
+      document.getElementById("scenarioFileInput").onchange = async e => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const parsed = JSON.parse(await file.text());
+        state.scenario = parsed;
+        state.activeTurn = 1;
+        document.getElementById("turnSelect").value = "1";
+        renderScenarioPane();
+      };
+
+      document.getElementById("turnSelect").onchange = e => {
+        state.activeTurn = Number(e.target.value) || 1;
+        renderScenarioPane();
+      };
+
+      document.getElementById("applyTurnBtn").onclick = () => applyTurnInjects(state.activeTurn);
+
+      document.getElementById("logQueueBtn").onclick = () => {
+        if (!window.VoltboxScenarioBuilder) return;
+        window.VoltboxScenarioBuilder.appendQueueUpdateToTurn(state.scenario, state.activeTurn, {
+          area: state.areaFocus,
+          summary: `Open lines: ${Array.from(state.openLines).join(", ") || "none"} | OFOs: ${JSON.stringify(state.gasCapsPct)}`
+        });
+        renderScenarioPane();
+      };
+
+      document.getElementById("exportSessionJsonBtn").onclick = () => {
+        window.VoltboxScenarioBuilder.downloadJson(`voltbox-session-turn-${state.activeTurn}`, currentSessionPayload());
+      };
+
+      document.getElementById("exportMdBtn").onclick = () => {
+        const md = window.VoltboxDebrief.buildMarkdown(currentSessionPayload());
+        window.VoltboxDebrief.downloadText(`voltbox-debrief-turn-${state.activeTurn}.md`, md, "text/markdown");
+      };
+
+      document.getElementById("exportHtmlBtn").onclick = () => {
+        const html = window.VoltboxDebrief.buildHtmlReport(currentSessionPayload());
+        window.VoltboxDebrief.downloadText(`voltbox-debrief-turn-${state.activeTurn}.html`, html, "text/html");
+      };
+
+      state.selected = { type: "bus", item: state.data.buses[0] };
+      solveAndRender();
+      setInterval(tickFlows, 120);
+    }
+
+    init();
+  </script>
+</body>
+</html>
