@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Voltbox — NPCC BMPS Map Sandbox</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #111827;
+      --card: #1f2937;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); z-index: 1000;
+    }
+    .brand { display: flex; align-items: baseline; gap: 10px; }
+    .brand h1 { margin: 0; font-size: 1.05rem; letter-spacing: 0.4px; color: var(--accent); }
+    .brand span { font-size: 0.78rem; color: var(--muted); }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    select, button {
+      background: var(--card); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 6px 10px; font-size: 0.82rem; cursor: pointer;
+    }
+    button:hover, select:hover { border-color: var(--accent); }
+    button.active { background: #0c4a6e; border-color: var(--accent); color: #e0f2fe; }
+    .workspace { flex: 1; display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
+    @media (max-width: 900px) { .workspace { grid-template-columns: 1fr; grid-template-rows: 60vh 1fr; } }
+    #map { width: 100%; height: 100%; background: #090e1a; }
+    aside {
+      background: var(--panel); border-left: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    }
+    .pane { padding: 12px 14px; border-bottom: 1px solid var(--border); }
+    .pane h2 { margin: 0 0 8px 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+    .inspector { flex: 1; overflow-y: auto; padding: 12px 14px; }
+    .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 0.8rem; margin-top: 8px; }
+    .kv-box { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+    .kv-box .lbl { color: var(--muted); font-size: 0.7rem; }
+    .kv-box .val { font-weight: 600; margin-top: 2px; }
+    .tag { display: inline-block; font-size: 0.7rem; padding: 2px 6px; border-radius: 4px; background: #1e293b; border: 1px solid var(--border); margin-right: 4px; margin-top: 4px; }
+    .tag.bs { color: #34d399; border-color: #059669; }
+    .tag.gas { color: #fbbf24; border-color: #d97706; }
+    .tag.dc { color: #c084fc; border-color: #9333ea; }
+    .legend { display: flex; flex-wrap: wrap; gap: 8px; font-size: 0.74rem; color: var(--muted); }
+    .swatch { display: inline-flex; align-items: center; gap: 4px; }
+    .dot { width: 10px; height: 4px; border-radius: 2px; display: inline-block; }
+    .bus-label {
+      background: rgba(11, 17, 32, 0.82); color: #e2e8f0; border: 1px solid rgba(51, 65, 85, 0.9);
+      border-radius: 3px; padding: 1px 4px; font-size: 10px; font-weight: 600; white-space: nowrap;
+      box-shadow: none;
+    }
+    .bus-label::before { display: none; }
+    .line-btn { width: 100%; margin-top: 10px; padding: 8px; font-weight: 600; }
+    .line-btn.open { background: #7f1d1d; border-color: #ef4444; }
+    .line-btn.closed { background: #14532d; border-color: #22c55e; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>VOLTBOX</h1>
+      <span id="status">Loading NPCC 50-Bus BMPS...</span>
+    </div>
+    <div class="controls">
+      <select id="areaFilter" title="Focus on one area (dims others)">
+        <option value="ALL">Focus: All Areas</option>
+      </select>
+      <button id="toggleLabels" class="active" type="button">Labels</button>
+      <button id="toggleFlows" class="active" type="button">Flow Anim</button>
+      <button id="resetLines" type="button">Close All Lines</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <div id="map"></div>
+    <aside>
+      <div class="pane">
+        <h2>Voltage & Tie Legend (Macomber Style)</h2>
+        <div class="legend">
+          <span class="swatch"><i class="dot" style="background:#38bdf8"></i>735 kV</span>
+          <span class="swatch"><i class="dot" style="background:#f97316"></i>500 kV</span>
+          <span class="swatch"><i class="dot" style="background:#ef4444"></i>345 kV</span>
+          <span class="swatch"><i class="dot" style="background:#22c55e"></i>230/315 kV</span>
+          <span class="swatch"><i class="dot" style="background:#eab308"></i>138 kV</span>
+          <span class="swatch"><i class="dot" style="background:#c084fc"></i>HVDC</span>
+        </div>
+      </div>
+      <div class="inspector" id="inspector">
+        <div style="color:var(--muted); font-size:0.84rem; line-height:1.5;">
+          Click any <strong>bus node</strong> or <strong>transmission line</strong> on the map to inspect its BMPS role, blackstart status, gas corridor, load blocks, and thermal limits.<br><br>
+          Use <strong>Focus</strong> above to spotlight a single control area (NYISO, ISO-NE, IESO, HQ, NBSO, NSPI) while dimming neighbors.
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const state = {
+      data: null,
+      busMap: new Map(),
+      areaFocus: "ALL",
+      showLabels: true,
+      showFlows: true,
+      openLines: new Set(),
+      selected: null
+    };
+
+    const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([45.2, -72.0], 5);
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+      attribution: "&copy; OpenStreetMap &copy; CARTO",
+      maxZoom: 12
+    }).addTo(map);
+
+    const lineLayer = L.layerGroup().addTo(map);
+    const flowLayer = L.layerGroup().addTo(map);
+    const busLayer = L.layerGroup().addTo(map);
+    let flowPhase = 0;
+
+    function kvColor(line, fromBus, toBus) {
+      if (line.kind === "dc") return "#c084fc";
+      const kv = Math.max(fromBus.kv || 0, toBus.kv || 0);
+      if (kv >= 700) return "#38bdf8";
+      if (kv >= 500) return "#f97316";
+      if (kv >= 340) return "#ef4444";
+      if (kv >= 200) return "#22c55e";
+      return "#eab308";
+    }
+
+    function lineInFocus(line, fromBus, toBus) {
+      if (state.areaFocus === "ALL") return true;
+      return fromBus.area === state.areaFocus || toBus.area === state.areaFocus;
+    }
+
+    function renderMap() {
+      if (!state.data) return;
+      lineLayer.clearLayers();
+      busLayer.clearLayers();
+
+      // Draw Lines
+      state.data.lines.forEach(line => {
+        const a = state.busMap.get(line.from);
+        const b = state.busMap.get(line.to);
+        if (!a || !b) return;
+        const isOpen = state.openLines.has(line.id);
+        const focused = lineInFocus(line, a, b);
+        const color = isOpen ? "#475569" : kvColor(line, a, b);
+
+        const poly = L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {
+          color,
+          weight: isOpen ? 2 : (line.area === "EXTERNAL" ? 3 : 2.5),
+          opacity: focused ? (isOpen ? 0.45 : 0.9) : 0.16,
+          dashArray: isOpen ? "4 6" : (line.kind === "dc" ? "8 5" : null)
+        });
+        poly.on("click", () => { state.selected = { type: "line", item: line }; renderInspector(); });
+        poly.bindTooltip(`${line.id}: ${line.from} ↔ ${line.to} (${isOpen ? "OPEN" : line.normMW + " MW"})`, { sticky: true });
+        poly.addTo(lineLayer);
+      });
+
+      // Draw Buses
+      state.data.buses.forEach(bus => {
+        const focused = state.areaFocus === "ALL" || bus.area === state.areaFocus;
+        const isExt = bus.area === "EXTERNAL";
+        const areaColor = (state.data.areas[bus.area] && state.data.areas[bus.area].color) || "#94a3b8";
+
+        const marker = L.circleMarker([bus.lat, bus.lon], {
+          radius: bus.blackstart ? 7.5 : (isExt ? 6 : 5.5),
+          fillColor: bus.blackstart ? "#10b981" : (isExt ? "#e2e8f0" : areaColor),
+          color: bus.blackstart ? "#d1fae5" : "#0b1120",
+          weight: bus.blackstart ? 2 : 1.5,
+          fillOpacity: focused ? 0.95 : 0.18,
+          opacity: focused ? 1 : 0.2
+        });
+
+        marker.on("click", () => { state.selected = { type: "bus", item: bus }; renderInspector(); });
+        if (state.showLabels && focused) {
+          marker.bindTooltip(bus.id, { permanent: true, direction: "top", offset: [0, -6], className: "bus-label" });
+        } else {
+          marker.bindTooltip(`${bus.id} — ${bus.name} (${bus.kv} kV)`);
+        }
+        marker.addTo(busLayer);
+      });
+    }
+
+    function tickFlows() {
+      flowLayer.clearLayers();
+      if (!state.data || !state.showFlows) return;
+      flowPhase = (flowPhase + 0.015) % 1;
+
+      state.data.lines.forEach((line, idx) => {
+        if (state.openLines.has(line.id)) return;
+        const a = state.busMap.get(line.from);
+        const b = state.busMap.get(line.to);
+        if (!a || !b || !lineInFocus(line, a, b)) return;
+        const t = (flowPhase + (idx * 0.17)) % 1;
+        const lat = a.lat + (b.lat - a.lat) * t;
+        const lon = a.lon + (b.lon - a.lon) * t;
+        L.circleMarker([lat, lon], {
+          radius: 2.2,
+          fillColor: "#f8fafc",
+          color: kvColor(line, a, b),
+          weight: 1,
+          fillOpacity: 0.9,
+          interactive: false
+        }).addTo(flowLayer);
+      });
+    }
+
+    function renderInspector() {
+      const el = document.getElementById("inspector");
+      if (!state.selected) return;
+
+      if (state.selected.type === "bus") {
+        const b = state.selected.item;
+        const totalLoad = (b.criticalLoadMW || 0) + (b.pickupLoadMW || 0);
+        const conns = state.data.lines.filter(l => l.from === b.id || l.to === b.id);
+        el.innerHTML = `
+          <div style="font-size:1rem; font-weight:700;">${b.id} — ${b.name}</div>
+          <div>
+            <span class="tag">${b.area}</span>
+            <span class="tag">${b.kv} kV</span>
+            ${b.blackstart ? '<span class="tag bs">BLACKSTART</span>' : ""}
+            ${b.gasCorridor ? `<span class="tag gas">${b.gasCorridor} OFO</span>` : ""}
+          </div>
+          <div class="kv-grid">
+            <div class="kv-box"><div class="lbl">BMPS Role</div><div class="val">${b.role}</div></div>
+            <div class="kv-box"><div class="lbl">Cranking Path</div><div class="val">${b.crankingPath || "—"}</div></div>
+            <div class="kv-box"><div class="lbl">Gen / Max (MW)</div><div class="val">${b.genMW} / ${b.maxGenMW}</div></div>
+            <div class="kv-box"><div class="lbl">Fuel</div><div class="val">${b.fuel}</div></div>
+            <div class="kv-box"><div class="lbl">Load (Crit + Pick)</div><div class="val">${totalLoad} (${b.criticalLoadMW}+${b.pickupLoadMW})</div></div>
+            <div class="kv-box"><div class="lbl">Shunt Reactor</div><div class="val">${b.shuntMvar} MVAR</div></div>
+          </div>
+          <div style="margin-top:12px; font-size:0.78rem; color:var(--muted); font-weight:600;">CONNECTED LINES (${conns.length})</div>
+          <div style="display:grid; gap:5px; margin-top:6px;">
+            ${conns.map(l => {
+              const op = state.openLines.has(l.id);
+              return `<button type="button" onclick="window.toggleLine('${l.id}')" style="text-align:left; font-size:0.78rem; border-color:${op ? '#ef4444' : '#334155'}">
+                <strong>${l.id}</strong> ${l.from} ↔ ${l.to} • ${l.kind.toUpperCase()} • ${op ? '<span style="color:#f87171">OPEN</span>' : '<span style="color:#4ade80">CLOSED</span>'}
+              </button>`;
+            }).join("")}
+          </div>
+        `;
+      } else {
+        const l = state.selected.item;
+        const isOpen = state.openLines.has(l.id);
+        el.innerHTML = `
+          <div style="font-size:1rem; font-weight:700;">${l.id}: ${l.from} ↔ ${l.to}</div>
+          <div>
+            <span class="tag ${l.kind === 'dc' ? 'dc' : ''}">${l.kind.toUpperCase()}</span>
+            <span class="tag">${l.area}</span>
+            ${l.syncRequired ? '<span class="tag bs">SYNC REQUIRED</span>' : ""}
+          </div>
+          <div class="kv-grid">
+            <div class="kv-box"><div class="lbl">Status</div><div class="val" style="color:${isOpen ? '#f87171' : '#4ade80'}">${isOpen ? "OPEN" : "CLOSED"}</div></div>
+            <div class="kv-box"><div class="lbl">BMPS Path</div><div class="val">${l.bmps ? "Yes" : "No"}</div></div>
+            <div class="kv-box"><div class="lbl">Normal Limit</div><div class="val">${l.normMW} MW</div></div>
+            <div class="kv-box"><div class="lbl">LTE / STE</div><div class="val">${l.lteMW} / ${l.steMW} MW</div></div>
+          </div>
+          <button type="button" class="line-btn ${isOpen ? 'closed' : 'open'}" onclick="window.toggleLine('${l.id}')">
+            ${isOpen ? "Close / Energize Line" : "Trip / Open Line"}
+          </button>
+        `;
+      }
+    }
+
+    window.toggleLine = function(id) {
+      if (state.openLines.has(id)) state.openLines.delete(id);
+      else state.openLines.add(id);
+      renderMap();
+      renderInspector();
+    };
+
+    async function init() {
+      const res = await fetch("data/npcc_bmps_50bus.json");
+      state.data = await res.json();
+      state.data.buses.forEach(b => state.busMap.set(b.id, b));
+
+      const extCount = state.data.buses.filter(b => b.area === "EXTERNAL").length;
+      document.getElementById("status").textContent =
+        `${state.data.buses.length - extCount} BMPS + ${extCount} External • ${state.data.lines.length} Lines/Ties`;
+
+      const areaSel = document.getElementById("areaFilter");
+      Object.entries(state.data.areas).forEach(([id, info]) => {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = `Focus: ${id}`;
+        areaSel.appendChild(opt);
+      });
+
+      areaSel.onchange = e => { state.areaFocus = e.target.value; renderMap(); };
+      document.getElementById("toggleLabels").onclick = e => {
+        state.showLabels = !state.showLabels;
+        e.target.classList.toggle("active", state.showLabels);
+        renderMap();
+      };
+      document.getElementById("toggleFlows").onclick = e => {
+        state.showFlows = !state.showFlows;
+        e.target.classList.toggle("active", state.showFlows);
+        tickFlows();
+      };
+      document.getElementById("resetLines").onclick = () => { state.openLines.clear(); renderMap(); renderInspector(); };
+
+      renderMap();
+      setInterval(tickFlows, 120);
+    }
+
+    init();
+  </script>
+</body>
+</html>
