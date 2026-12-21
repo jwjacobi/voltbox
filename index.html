@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Voltbox — NPCC BMPS Grid Simulator</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
     :root {
@@ -84,8 +85,9 @@
     }
     .bus-label::before { display: none; }
     .region-label {
-      background: transparent; border: 0; box-shadow: none;
-      color: #64748b; font-size: 11px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase;
+      background: rgba(11, 17, 32, 0.72); border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 4px;
+      box-shadow: none; color: #cbd5e1; font-size: 10px; font-weight: 700; letter-spacing: 1px;
+      text-transform: uppercase; text-align: center; line-height: 16px;
     }
     .region-label::before { display: none; }
     .line-btn { width: 100%; margin-top: 10px; padding: 8px; font-weight: 600; }
@@ -102,9 +104,10 @@
       <span id="status">Loading NPCC 50-Bus BMPS...</span>
     </div>
     <div class="controls">
-      <select id="areaFilter" title="Focus on one area (dims others)">
+      <select id="areaFilter" title="Focus on one RC/BA area (dims others)">
         <option value="ALL">Focus: All Areas</option>
       </select>
+      <button id="toggleAreas" class="active" type="button">RC/BA Outlines</button>
       <button id="toggleLabels" class="active" type="button">Labels</button>
       <button id="toggleFlows" class="active" type="button">Flow Anim</button>
       <button id="resetLines" type="button">Reset Open Lines</button>
@@ -187,12 +190,54 @@
   <script src="js/debrief.js"></script>
   <script>
     const CORRIDORS = ["Algonquin", "Iroquois", "TGP", "TCPL", "Transco", "M&NP"];
+
+    // Hard RC/BA boundary polygons (approximate planning footprints, zero external tiles)
+    const RC_BA_POLYGONS = {
+      "HQ": {
+        label: "HQ RC/BA",
+        color: "#60a5fa",
+        labelPos: [50.8, -73.0],
+        coords: [[54.8, -79.2], [54.6, -65.0], [50.4, -59.5], [48.2, -65.0], [47.4, -69.5], [45.0, -71.6], [44.9, -74.9], [45.6, -76.5], [48.4, -79.8]]
+      },
+      "IESO": {
+        label: "IESO RC/BA",
+        color: "#22c55e",
+        labelPos: [45.2, -79.8],
+        coords: [[51.2, -83.5], [50.6, -79.8], [45.8, -76.8], [45.0, -74.7], [43.8, -76.3], [42.2, -79.2], [42.0, -82.8], [44.6, -83.6]]
+      },
+      "NYISO": {
+        label: "NYISO RC/BA",
+        color: "#38bdf8",
+        labelPos: [42.7, -76.2],
+        coords: [[45.01, -74.9], [45.01, -73.34], [42.73, -73.26], [41.1, -73.73], [40.5, -74.3], [40.8, -72.2], [41.3, -71.8], [42.0, -75.36], [42.0, -79.76], [43.3, -79.2]]
+      },
+      "ISO-NE": {
+        label: "ISO-NE RC/BA",
+        color: "#f97316",
+        labelPos: [43.7, -70.6],
+        coords: [[47.4, -69.2], [47.1, -67.8], [45.2, -67.8], [44.4, -67.0], [43.4, -69.9], [41.3, -70.6], [41.0, -73.7], [42.73, -73.26], [45.01, -73.34], [45.01, -71.5]]
+      },
+      "NBSO": {
+        label: "NB RC/BA",
+        color: "#facc15",
+        labelPos: [46.3, -66.1],
+        coords: [[48.0, -66.3], [47.3, -64.5], [45.6, -64.2], [44.9, -66.2], [45.2, -67.8], [47.1, -67.8]]
+      },
+      "NSPI": {
+        label: "NS RC/BA",
+        color: "#fb7185",
+        labelPos: [45.3, -62.7],
+        coords: [[46.0, -64.2], [47.1, -60.3], [46.2, -59.6], [44.3, -63.4], [43.6, -65.8], [44.8, -66.2]]
+      }
+    };
+
     const state = {
       data: null,
       busMap: new Map(),
       areaFocus: "ALL",
       roleFilter: "ALL",
       searchQuery: "",
+      showAreas: true,
       showLabels: true,
       showFlows: true,
       openLines: new Set(),
@@ -205,61 +250,22 @@
 
     const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([46.0, -72.5], 5);
 
+    const areaLayer = L.layerGroup().addTo(map);
     const refGuides = {
       type: "FeatureCollection",
-      features: [
-        {
-          type: "Feature",
-          properties: { name: "State & Province Reference Boundaries" },
-          geometry: {
-            type: "MultiLineString",
-            coordinates: [
-              // US / Canada Border + Great Lakes / St. Lawrence
-              [[-83.5, 42.3], [-82.4, 42.9], [-79.7, 43.2], [-76.2, 44.1], [-74.8, 45.0], [-71.5, 45.0], [-70.2, 45.3], [-69.2, 47.4], [-67.8, 47.1], [-67.8, 45.2], [-66.9, 44.8]],
-              // NY / PA & NJ
-              [[-79.76, 42.0], [-75.36, 42.0], [-74.69, 41.36], [-73.9, 41.0]],
-              // NY / VT / MA / CT
-              [[-73.34, 45.01], [-73.44, 44.0], [-73.26, 42.73], [-73.5, 42.05], [-73.73, 41.1]],
-              // VT / NH
-              [[-71.5, 45.01], [-72.0, 44.3], [-72.4, 43.5], [-72.55, 42.73]],
-              // NH / ME
-              [[-71.08, 45.3], [-71.0, 44.0], [-70.7, 43.07]],
-              // MA borders
-              [[-73.26, 42.73], [-71.8, 42.7], [-70.85, 42.85]],
-              [[-73.49, 42.05], [-71.8, 42.02], [-71.38, 41.75]],
-              // CT / RI
-              [[-71.8, 42.02], [-71.8, 41.32]],
-              // QC / ON
-              [[-79.5, 47.6], [-77.1, 46.2], [-75.7, 45.4], [-74.4, 45.2]],
-              // QC / NB & NB / NS
-              [[-69.0, 47.4], [-66.3, 48.0], [-64.5, 47.0]],
-              [[-64.25, 45.95], [-63.75, 46.15]],
-              // Atlantic Coastline
-              [[-74.3, 40.5], [-73.8, 40.9], [-72.2, 41.2], [-70.6, 41.6], [-70.9, 42.4], [-70.8, 43.1], [-69.5, 44.0], [-67.0, 45.1], [-64.5, 45.7], [-60.3, 46.7], [-63.6, 44.6], [-66.1, 43.8]],
-              // North Shore St. Lawrence / Labrador
-              [[-79.5, 48.5], [-74.0, 46.8], [-70.5, 47.4], [-68.5, 49.2], [-64.0, 50.2], [-59.5, 51.4], [-55.8, 52.2]]
-            ]
-          }
+      features: [{
+        type: "Feature",
+        properties: { name: "Reference Coast & Border" },
+        geometry: {
+          type: "MultiLineString",
+          coordinates: [
+            [[-83.5, 42.3], [-82.4, 42.9], [-79.7, 43.2], [-76.2, 44.1], [-74.8, 45.0], [-71.5, 45.0], [-70.2, 45.3], [-69.2, 47.4], [-67.8, 47.1], [-67.8, 45.2], [-66.9, 44.8]],
+            [[-74.3, 40.5], [-73.8, 40.9], [-72.2, 41.2], [-70.6, 41.6], [-70.9, 42.4], [-70.8, 43.1], [-69.5, 44.0], [-67.0, 45.1], [-64.5, 45.7], [-60.3, 46.7], [-63.6, 44.6], [-66.1, 43.8]]
+          ]
         }
-      ]
+      }]
     };
-    L.geoJSON(refGuides, { style: { color: "#334155", weight: 1.4, opacity: 0.85, dashArray: "5 4" }, interactive: false }).addTo(map);
-
-    const regionLabels = [
-      ["QC", 49.2, -72.0],
-      ["ON", 46.2, -79.2],
-      ["NY", 42.8, -75.8],
-      ["VT/NH", 43.9, -72.0],
-      ["ME", 45.3, -69.2],
-      ["NB", 46.4, -66.1],
-      ["NS", 45.0, -63.4]
-    ];
-    regionLabels.forEach(([txt, lat, lon]) => {
-      L.marker([lat, lon], {
-        interactive: false,
-        icon: L.divIcon({ className: "region-label", html: txt, iconSize: [60, 18] })
-      }).addTo(map);
-    });
+    L.geoJSON(refGuides, { style: { color: "#1e293b", weight: 1.2, opacity: 0.7, dashArray: "5 4" }, interactive: false }).addTo(map);
 
     const lineLayer = L.layerGroup().addTo(map);
     const flowLayer = L.layerGroup().addTo(map);
@@ -281,6 +287,36 @@
       return fromBus.area === state.areaFocus || toBus.area === state.areaFocus;
     }
 
+    function renderAreaBoundaries() {
+      areaLayer.clearLayers();
+      if (!state.showAreas) return;
+
+      Object.entries(RC_BA_POLYGONS).forEach(([areaId, cfg]) => {
+        const focused = state.areaFocus === "ALL" || state.areaFocus === areaId;
+        const poly = L.polygon(cfg.coords, {
+          color: cfg.color,
+          weight: focused ? 2.4 : 1.2,
+          opacity: focused ? 0.92 : 0.25,
+          fillColor: cfg.color,
+          fillOpacity: focused ? (state.areaFocus === areaId ? 0.14 : 0.05) : 0.015,
+          interactive: false
+        });
+        poly.addTo(areaLayer);
+
+        if (cfg.labelPos) {
+          L.marker(cfg.labelPos, {
+            interactive: false,
+            opacity: focused ? 0.95 : 0.3,
+            icon: L.divIcon({
+              className: "region-label",
+              html: cfg.label,
+              iconSize: [78, 18]
+            })
+          }).addTo(areaLayer);
+        }
+      });
+    }
+
     function solveAndRender() {
       if (!state.data || !window.VoltboxSolver) return;
       state.solution = window.VoltboxSolver.solve(state.data, {
@@ -298,6 +334,7 @@
       ovEl.style.color = sol.overloadCount > 0 ? "var(--warn)" : "var(--ok)";
       document.getElementById("kpiShed").textContent = Math.round(sol.totalLoadShedMW);
 
+      renderAreaBoundaries();
       renderMap();
       renderInspector();
       renderDirectory();
@@ -557,10 +594,12 @@
 
       const areaSel = document.getElementById("areaFilter");
       Object.keys(state.data.areas || {}).forEach(id => {
+        if (id === "EXTERNAL") return;
         const opt = document.createElement("option"); opt.value = id; opt.textContent = `Focus: ${id}`; areaSel.appendChild(opt);
       });
 
-      areaSel.onchange = e => { state.areaFocus = e.target.value; renderMap(); renderDirectory(); };
+      areaSel.onchange = e => { state.areaFocus = e.target.value; renderAreaBoundaries(); renderMap(); renderDirectory(); };
+      document.getElementById("toggleAreas").onclick = e => { state.showAreas = !state.showAreas; e.target.classList.toggle("active", state.showAreas); renderAreaBoundaries(); };
       document.getElementById("roleFilter").onchange = e => { state.roleFilter = e.target.value; renderDirectory(); };
       document.getElementById("searchBox").oninput = e => { state.searchQuery = e.target.value.toLowerCase().trim(); renderDirectory(); };
       document.getElementById("toggleLabels").onclick = e => { state.showLabels = !state.showLabels; e.target.classList.toggle("active", state.showLabels); renderMap(); };
