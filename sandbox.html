@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NPCC 50-Bus BMPS Topology Sandbox</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --card: #0b1220;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --border: #334155;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 1.05rem; }
+    .sub { color: var(--muted); font-size: 0.82rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    select, button, input[type="search"] {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 0.85rem;
+    }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 14px;
+      padding: 14px 20px;
+    }
+    @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .kpi .val { font-size: 1.15rem; font-weight: 700; color: var(--accent); }
+    .kpi .lbl { font-size: 0.75rem; color: var(--muted); }
+    .list { max-height: 520px; overflow: auto; display: grid; gap: 6px; }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 0.84rem;
+      cursor: pointer;
+    }
+    .row:hover, .row.selected { border-color: var(--accent); }
+    .tag {
+      font-size: 0.72rem;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: #1e293b;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .tag.bs { color: #34d399; border-color: #059669; }
+    .tag.gas { color: #fbbf24; border-color: #d97706; }
+    .tag.dc { color: #c084fc; border-color: #9333ea; }
+    .detail {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      margin-bottom: 10px;
+      font-size: 0.85rem;
+    }
+    .open-line { opacity: 0.45; text-decoration: line-through; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>NPCC 50-Bus BMPS + External Boundary Sandbox</h1>
+      <div class="sub" id="status">Loading data/npcc_bmps_50bus.json...</div>
+    </div>
+    <div class="controls">
+      <select id="areaFilter"><option value="ALL">All Areas</option></select>
+      <select id="roleFilter">
+        <option value="ALL">All Roles</option>
+        <option value="blackstart-anchor">Blackstart Anchors</option>
+        <option value="nuclear-offsite">Nuclear Offsite</option>
+        <option value="sync-hub">Sync Hubs</option>
+        <option value="hvdc-terminal">HVDC Terminals</option>
+        <option value="load-pocket">Load Pockets</option>
+      </select>
+      <input id="searchBox" type="search" placeholder="Search bus or tie..." />
+      <button id="resetBtn" type="button">Reset Open Lines</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="panel">
+      <div class="kpis">
+        <div class="kpi"><div class="val" id="kpiBuses">-</div><div class="lbl">Matching Buses</div></div>
+        <div class="kpi"><div class="val" id="kpiBS">-</div><div class="lbl">Blackstart Buses</div></div>
+        <div class="kpi"><div class="val" id="kpiGen">-</div><div class="lbl">Gen MW (Selected)</div></div>
+        <div class="kpi"><div class="val" id="kpiLoad">-</div><div class="lbl">Load MW (Selected)</div></div>
+      </div>
+      <div class="list" id="busList"></div>
+    </section>
+
+    <section class="panel">
+      <div class="detail" id="busDetail">Click a bus on the left to inspect its BMPS role, load blocks, and connected lines/ties.</div>
+      <div style="font-size:0.85rem;font-weight:600;margin-bottom:6px;">Connected Lines & Ties (Click to Toggle Open/Closed)</div>
+      <div class="list" id="lineList" style="max-height:330px;"></div>
+    </section>
+  </main>
+
+  <script>
+    const state = { data: null, area: "ALL", role: "ALL", query: "", selectedBusId: null, openLines: new Set() };
+
+    async function init() {
+      const res = await fetch("data/npcc_bmps_50bus.json");
+      state.data = await res.json();
+      document.getElementById("status").textContent =
+        `${state.data.buses.length} total buses (50 internal + ${state.data.buses.filter(b => b.area === "EXTERNAL").length} external) • ${state.data.lines.length} lines/ties`;
+
+      const areaSel = document.getElementById("areaFilter");
+      Object.entries(state.data.areas).forEach(([id, info]) => {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = `${id} — ${info.name}`;
+        areaSel.appendChild(opt);
+      });
+
+      areaSel.onchange = e => { state.area = e.target.value; render(); };
+      document.getElementById("roleFilter").onchange = e => { state.role = e.target.value; render(); };
+      document.getElementById("searchBox").oninput = e => { state.query = e.target.value.toLowerCase().trim(); render(); };
+      document.getElementById("resetBtn").onclick = () => { state.openLines.clear(); render(); };
+
+      state.selectedBusId = state.data.buses[0].id;
+      render();
+    }
+
+    function filteredBuses() {
+      return state.data.buses.filter(b => {
+        if (state.area !== "ALL" && b.area !== state.area) return false;
+        if (state.role !== "ALL" && b.role !== state.role) return false;
+        if (state.query && !`${b.id} ${b.name} ${b.area} ${b.gasCorridor || ""}`.toLowerCase().includes(state.query)) return false;
+        return true;
+      });
+    }
+
+    function render() {
+      const buses = filteredBuses();
+      const totalLoad = buses.reduce((s, b) => s + (b.criticalLoadMW || 0) + (b.pickupLoadMW || 0), 0);
+      const totalGen = buses.reduce((s, b) => s + (b.genMW || 0), 0);
+      document.getElementById("kpiBuses").textContent = buses.length;
+      document.getElementById("kpiBS").textContent = buses.filter(b => b.blackstart).length;
+      document.getElementById("kpiGen").textContent = totalGen.toLocaleString();
+      document.getElementById("kpiLoad").textContent = totalLoad.toLocaleString();
+
+      const listEl = document.getElementById("busList");
+      listEl.innerHTML = "";
+      buses.forEach(b => {
+        const row = document.createElement("div");
+        row.className = "row" + (b.id === state.selectedBusId ? " selected" : "");
+        row.onclick = () => { state.selectedBusId = b.id; render(); };
+        row.innerHTML = `
+          <div>
+            <strong>${b.id}</strong> ${b.name} <span class="tag">${b.area}</span> <span class="tag">${b.kv} kV</span>
+            ${b.blackstart ? '<span class="tag bs">BLACKSTART</span>' : ""}
+            ${b.gasCorridor ? `<span class="tag gas">${b.gasCorridor}</span>` : ""}
+          </div>
+          <div class="sub">Gen ${b.genMW} MW • Load ${(b.criticalLoadMW || 0) + (b.pickupLoadMW || 0)} MW</div>
+        `;
+        listEl.appendChild(row);
+      });
+
+      const bus = state.data.buses.find(x => x.id === state.selectedBusId) || buses[0];
+      const detailEl = document.getElementById("busDetail");
+      if (bus) {
+        const loadSum = (bus.criticalLoadMW || 0) + (bus.pickupLoadMW || 0);
+        detailEl.innerHTML = `
+          <div><strong>${bus.id} — ${bus.name}</strong> (${bus.area}, ${bus.kv} kV)</div>
+          <div class="sub" style="margin-top:4px;">
+            Role: <strong>${bus.role}</strong> • BMPS: <strong>${bus.bmps ? "Yes" : "No"}</strong> • Cranking Path: <strong>${bus.crankingPath || "—"}</strong>
+          </div>
+          <div class="sub" style="margin-top:4px;">
+            Gen: <strong>${bus.genMW} / ${bus.maxGenMW} MW</strong> (${bus.fuel}) • Load: <strong>${loadSum} MW</strong> (Crit ${bus.criticalLoadMW} + Pickup ${bus.pickupLoadMW}) • Shunt: <strong>${bus.shuntMvar} MVAR</strong>
+          </div>
+        `;
+      }
+
+      const lineEl = document.getElementById("lineList");
+      lineEl.innerHTML = "";
+      const conn = bus ? state.data.lines.filter(l => l.from === bus.id || l.to === bus.id) : [];
+      conn.forEach(l => {
+        const isOpen = state.openLines.has(l.id);
+        const item = document.createElement("div");
+        item.className = "row" + (isOpen ? " open-line" : "");
+        item.onclick = () => {
+          if (isOpen) state.openLines.delete(l.id);
+          else state.openLines.add(l.id);
+          render();
+        };
+        item.innerHTML = `
+          <div>
+            <strong>${l.id}</strong>: ${l.from} ↔ ${l.to}
+            <span class="tag ${l.kind === "dc" ? "dc" : ""}">${l.kind.toUpperCase()}</span>
+            ${l.syncRequired ? '<span class="tag">SYNC</span>' : ""}
+          </div>
+          <div class="sub">${isOpen ? "OPEN" : "CLOSED"} • Norm ${l.normMW} / LTE ${l.lteMW} MW</div>
+        `;
+        lineEl.appendChild(item);
+      });
+    }
+
+    init();
+  </script>
+</body>
+</html>
