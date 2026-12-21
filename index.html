@@ -292,6 +292,40 @@
     const busLayer = L.layerGroup().addTo(map);
     let flowPhase = 0;
 
+    function getLineCoords(line, fromBus, toBus) {
+      return Array.isArray(line.path) && line.path.length >= 2
+        ? line.path
+        : [[fromBus.lat, fromBus.lon], [toBus.lat, toBus.lon]];
+    }
+
+    function pointAlongPolyline(coords, t) {
+      if (coords.length === 1) return coords[0];
+      const segLens = [];
+      let total = 0;
+      for (let i = 0; i < coords.length - 1; i++) {
+        const dLat = coords[i + 1][0] - coords[i][0];
+        const dLon = coords[i + 1][1] - coords[i][1];
+        const len = Math.hypot(dLat, dLon);
+        segLens.push(len);
+        total += len;
+      }
+      if (total === 0) return coords[0];
+      const target = t * total;
+      let acc = 0;
+      for (let i = 0; i < segLens.length; i++) {
+        const nextAcc = acc + segLens[i];
+        if (target <= nextAcc || i === segLens.length - 1) {
+          const frac = segLens[i] === 0 ? 0 : (target - acc) / segLens[i];
+          return [
+            coords[i][0] + (coords[i + 1][0] - coords[i][0]) * frac,
+            coords[i][1] + (coords[i + 1][1] - coords[i][1]) * frac
+          ];
+        }
+        acc = nextAcc;
+      }
+      return coords[coords.length - 1];
+    }
+
     async function loadNaturalEarthBackdrop() {
       if (!window.topojson) return;
       try {
@@ -432,9 +466,7 @@
         else if (flowInfo.status === "STE") color = "#ef4444";
         else if (flowInfo.status === "LTE") color = "#f59e0b";
 
-        const coords = Array.isArray(line.path) && line.path.length >= 2
-          ? line.path
-          : [[a.lat, a.lon], [b.lat, b.lon]];
+        const coords = getLineCoords(line, a, b);
 
         const poly = L.polyline(coords, {
           color,
@@ -485,11 +517,11 @@
         const b = state.busMap.get(line.to);
         if (!a || !b || !lineInFocus(line, a, b)) return;
 
+        const coords = getLineCoords(line, a, b);
         const dir = flowInfo.mw >= 0 ? 1 : -1;
         const rawT = (flowPhase * dir + (idx * 0.17)) % 1;
         const t = rawT < 0 ? rawT + 1 : rawT;
-        const lat = a.lat + (b.lat - a.lat) * t;
-        const lon = a.lon + (b.lon - a.lon) * t;
+        const [lat, lon] = pointAlongPolyline(coords, t);
         L.circleMarker([lat, lon], {
           radius: 2.2, fillColor: "#f8fafc", color: kvColor(line, a, b),
           weight: 1, fillOpacity: 0.9, interactive: false
