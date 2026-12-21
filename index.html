@@ -32,8 +32,8 @@
     button:hover, select:hover { border-color: var(--accent); }
     button.active { background: #0c4a6e; border-color: var(--accent); color: #e0f2fe; }
     .workspace { flex: 1; display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
-    @media (max-width: 900px) { .workspace { grid-template-columns: 1fr; grid-template-rows: 60vh 1fr; } }
-    #map { width: 100%; height: 100%; background: #090e1a; }
+    @media (max-width: 900px) { .workspace { grid-template-columns: 1fr; grid-rows: 60vh 1fr; } }
+    #map { width: 100%; height: 100%; background: #070d19; }
     aside {
       background: var(--panel); border-left: 1px solid var(--border);
       display: flex; flex-direction: column; min-height: 0; overflow: hidden;
@@ -53,7 +53,7 @@
     .swatch { display: inline-flex; align-items: center; gap: 4px; }
     .dot { width: 10px; height: 4px; border-radius: 2px; display: inline-block; }
     .bus-label {
-      background: rgba(11, 17, 32, 0.82); color: #e2e8f0; border: 1px solid rgba(51, 65, 85, 0.9);
+      background: rgba(11, 17, 32, 0.88); color: #e2e8f0; border: 1px solid rgba(51, 65, 85, 0.95);
       border-radius: 3px; padding: 1px 4px; font-size: 10px; font-weight: 600; white-space: nowrap;
       box-shadow: none;
     }
@@ -75,7 +75,7 @@
       </select>
       <button id="toggleLabels" class="active" type="button">Labels</button>
       <button id="toggleFlows" class="active" type="button">Flow Anim</button>
-      <button id="resetLines" type="button">Close All Lines</button>
+      <button id="resetLines" type="button">Reset Open Lines</button>
     </div>
   </header>
 
@@ -83,7 +83,7 @@
     <div id="map"></div>
     <aside>
       <div class="pane">
-        <h2>Voltage & Tie Legend (Macomber Style)</h2>
+        <h2>Voltage &amp; Tie Legend</h2>
         <div class="legend">
           <span class="swatch"><i class="dot" style="background:#38bdf8"></i>735 kV</span>
           <span class="swatch"><i class="dot" style="background:#f97316"></i>500 kV</span>
@@ -114,10 +114,29 @@
       selected: null
     };
 
-    const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([45.2, -72.0], 5);
-    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-      attribution: "&copy; OpenStreetMap &copy; CARTO",
-      maxZoom: 12
+    const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([46.0, -72.5], 5);
+
+    // Zero-tile vector reference lines (coarse regional coastlines & border guides)
+    const refGuides = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { name: "US/Canada Border & Coast Guide" },
+          geometry: {
+            type: "MultiLineString",
+            coordinates: [
+              [[-83.5, 42.3], [-82.4, 42.9], [-79.7, 43.2], [-76.2, 44.1], [-74.8, 45.0], [-71.5, 45.0], [-67.8, 45.2], [-66.9, 44.8]],
+              [[-79.5, 48.5], [-74.0, 46.8], [-70.5, 47.4], [-68.5, 49.2], [-64.0, 50.2], [-59.5, 51.4], [-55.8, 52.2]],
+              [[-74.3, 40.5], [-73.8, 40.9], [-72.2, 41.2], [-70.6, 41.6], [-70.9, 42.4], [-70.8, 43.1], [-69.5, 44.0], [-67.0, 45.1], [-64.5, 45.7], [-60.3, 46.7], [-63.6, 44.6], [-66.1, 43.8]]
+            ]
+          }
+        }
+      ]
+    };
+    L.geoJSON(refGuides, {
+      style: { color: "#1e293b", weight: 1.5, opacity: 0.9, dashArray: "6 4" },
+      interactive: false
     }).addTo(map);
 
     const lineLayer = L.layerGroup().addTo(map);
@@ -145,7 +164,6 @@
       lineLayer.clearLayers();
       busLayer.clearLayers();
 
-      // Draw Lines
       state.data.lines.forEach(line => {
         const a = state.busMap.get(line.from);
         const b = state.busMap.get(line.to);
@@ -165,7 +183,6 @@
         poly.addTo(lineLayer);
       });
 
-      // Draw Buses
       state.data.buses.forEach(bus => {
         const focused = state.areaFocus === "ALL" || bus.area === state.areaFocus;
         const isExt = bus.area === "EXTERNAL";
@@ -288,7 +305,7 @@
         `${state.data.buses.length - extCount} BMPS + ${extCount} External • ${state.data.lines.length} Lines/Ties`;
 
       const areaSel = document.getElementById("areaFilter");
-      Object.entries(state.data.areas).forEach(([id, info]) => {
+      Object.entries(state.data.areas).forEach(([id]) => {
         const opt = document.createElement("option");
         opt.value = id;
         opt.textContent = `Focus: ${id}`;
