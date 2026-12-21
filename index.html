@@ -29,9 +29,15 @@
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
       padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); z-index: 1000;
     }
-    .brand { display: flex; align-items: baseline; gap: 10px; }
+    .brand { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .brand h1 { margin: 0; font-size: 1.05rem; letter-spacing: 0.4px; color: var(--accent); }
     .brand span { font-size: 0.78rem; color: var(--muted); }
+    .mode-badge {
+      font-size: 0.68rem; font-weight: 700; letter-spacing: 0.6px; text-transform: uppercase;
+      padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
+      background: #0f172a; color: var(--accent); cursor: pointer;
+    }
+    .mode-badge.restoration { color: var(--warn); border-color: #d97706; background: rgba(217, 119, 6, 0.14); }
     .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     select, button, input[type="search"], input[type="file"] {
       background: var(--card); color: var(--text); border: 1px solid var(--border);
@@ -76,6 +82,11 @@
     .tag.bs { color: var(--ok); border-color: #059669; }
     .tag.gas { color: var(--warn); border-color: #d97706; }
     .tag.dc { color: #c084fc; border-color: #9333ea; }
+    .tag.nbr { color: #7dd3fc; border-color: #0284c7; }
+    .alert-box {
+      margin-top: 10px; padding: 8px 10px; border-radius: 6px; font-size: 0.76rem; line-height: 1.4;
+      background: rgba(251, 191, 36, 0.1); border: 1px solid #d97706; color: #fde68a;
+    }
     .legend { display: flex; flex-wrap: wrap; gap: 8px; font-size: 0.72rem; color: var(--muted); padding: 8px 12px; border-bottom: 1px solid var(--border); }
     .swatch { display: inline-flex; align-items: center; gap: 4px; }
     .dot { width: 10px; height: 4px; border-radius: 2px; display: inline-block; }
@@ -101,6 +112,7 @@
   <header>
     <div class="brand">
       <h1>VOLTBOX</h1>
+      <button id="modeBadge" class="mode-badge" type="button" title="Toggle Seminar / Restoration framing">SEMINAR</button>
       <span id="status">Loading NPCC 50-Bus BMPS...</span>
     </div>
     <div class="controls">
@@ -191,7 +203,6 @@
   <script>
     const CORRIDORS = ["Algonquin", "Iroquois", "TGP", "TCPL", "Transco", "M&NP"];
 
-    // Hard RC/BA boundary polygons (approximate planning footprints, zero external tiles)
     const RC_BA_POLYGONS = {
       "HQ": {
         label: "HQ RC/BA",
@@ -245,7 +256,8 @@
       selected: null,
       solution: null,
       scenario: window.VoltboxScenarioBuilder ? window.VoltboxScenarioBuilder.createEmptyScenario() : null,
-      activeTurn: 1
+      activeTurn: 1,
+      mode: "seminar"
     };
 
     const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([46.0, -72.5], 5);
@@ -271,6 +283,13 @@
     const flowLayer = L.layerGroup().addTo(map);
     const busLayer = L.layerGroup().addTo(map);
     let flowPhase = 0;
+
+    function syncModeBadge() {
+      const badge = document.getElementById("modeBadge");
+      const isRest = state.mode === "restoration";
+      badge.textContent = isRest ? "RESTORATION" : "SEMINAR";
+      badge.classList.toggle("restoration", isRest);
+    }
 
     function kvColor(line, fromBus, toBus) {
       if (line.kind === "dc") return "#c084fc";
@@ -334,6 +353,7 @@
       ovEl.style.color = sol.overloadCount > 0 ? "var(--warn)" : "var(--ok)";
       document.getElementById("kpiShed").textContent = Math.round(sol.totalLoadShedMW);
 
+      syncModeBadge();
       renderAreaBoundaries();
       renderMap();
       renderInspector();
@@ -462,11 +482,15 @@
         const l = state.selected.item;
         const isOpen = state.openLines.has(l.id);
         const f = state.solution && state.solution.lineFlows[l.id];
+        const neighbors = Array.isArray(l.neighbors) ? l.neighbors : [];
+        const isSeam = neighbors.length > 0 || l.area === "EXTERNAL";
+
         el.innerHTML = `
           <div style="font-size:1rem; font-weight:700;">${l.name || `${l.id}: ${l.from} ↔ ${l.to}`}</div>
           <div>
             <span class="tag ${l.kind === 'dc' ? 'dc' : ''}">${l.kind.toUpperCase()}</span><span class="tag">${l.area}</span>
             ${l.syncRequired ? '<span class="tag bs">SYNC REQUIRED</span>' : ""}
+            ${neighbors.map(n => `<span class="tag nbr">NEIGHBOR: ${n}</span>`).join("")}
           </div>
           <div class="kv-grid">
             <div class="kv-box"><div class="lbl">Status / Rating</div><div class="val">${isOpen ? "OPEN" : (f ? f.status : "OK")}</div></div>
@@ -474,8 +498,16 @@
             <div class="kv-box"><div class="lbl">Normal Limit</div><div class="val">${l.normMW} MW</div></div>
             <div class="kv-box"><div class="lbl">LTE / STE</div><div class="val">${l.lteMW} / ${l.steMW} MW</div></div>
           </div>
+          ${isSeam && isOpen ? `
+            <div class="alert-box">
+              <strong>Cross-Border / Seam Impact:</strong> ${l.id} is open across ${neighbors.length ? neighbors.join(" / ") : l.area}.
+              ${state.mode === "restoration"
+                ? "Confirm neighbor frequency/angle tolerance, cranking direction, and synchroscope gate before closing."
+                : "Discuss parallel-path redistribution, gas-electric posture, and neighbor transfer schedules in CO-2."}
+            </div>
+          ` : ""}
           <button type="button" class="line-btn ${isOpen ? 'closed' : 'open'}" onclick="window.toggleLine('${l.id}')">
-            ${isOpen ? "Close / Energize Line" : "Trip / Open Line"}
+            ${isOpen ? (l.syncRequired && state.mode === "restoration" ? "Sync-Check & Close Line" : "Close / Energize Line") : "Trip / Open Line"}
           </button>
         `;
       }
@@ -524,9 +556,10 @@
     function currentSessionPayload() {
       return {
         exportedAt: new Date().toISOString(),
+        mode: state.mode,
         openLines: Array.from(state.openLines),
         gasCapsPct: { ...state.gasCapsPct },
-        scenario: state.scenario,
+        scenario: { ...(state.scenario || {}), mode: state.mode },
         finalSolution: state.solution
       };
     }
@@ -538,7 +571,7 @@
       const turnObj = (sc.turns || []).find(t => t.turn === turnNum) || {};
 
       document.getElementById("scenarioMeta").innerHTML =
-        `<strong>${sc.title || "Untitled"}</strong> (${sc.mode || "seminar"})<br>` +
+        `<strong>${sc.title || "Untitled"}</strong> (Mode: ${state.mode})<br>` +
         `Headline: ${br.headline || "—"} • Queue logs in Turn ${turnNum}: ${(turnObj.queueUpdates || []).length}`;
 
       const qList = document.getElementById("guidedQuestionsList");
@@ -598,6 +631,13 @@
         const opt = document.createElement("option"); opt.value = id; opt.textContent = `Focus: ${id}`; areaSel.appendChild(opt);
       });
 
+      document.getElementById("modeBadge").onclick = () => {
+        state.mode = state.mode === "restoration" ? "seminar" : "restoration";
+        syncModeBadge();
+        renderInspector();
+        renderScenarioPane();
+      };
+
       areaSel.onchange = e => { state.areaFocus = e.target.value; renderAreaBoundaries(); renderMap(); renderDirectory(); };
       document.getElementById("toggleAreas").onclick = e => { state.showAreas = !state.showAreas; e.target.classList.toggle("active", state.showAreas); renderAreaBoundaries(); };
       document.getElementById("roleFilter").onchange = e => { state.roleFilter = e.target.value; renderDirectory(); };
@@ -615,9 +655,14 @@
         if (!file) return;
         const parsed = JSON.parse(await file.text());
         state.scenario = parsed;
+        if (parsed.mode === "restoration" || parsed.mode === "seminar") {
+          state.mode = parsed.mode;
+        }
         state.activeTurn = 1;
         document.getElementById("turnSelect").value = "1";
+        syncModeBadge();
         renderScenarioPane();
+        renderInspector();
       };
 
       document.getElementById("turnSelect").onchange = e => {
@@ -631,23 +676,23 @@
         if (!window.VoltboxScenarioBuilder) return;
         window.VoltboxScenarioBuilder.appendQueueUpdateToTurn(state.scenario, state.activeTurn, {
           area: state.areaFocus,
-          summary: `Open lines: ${Array.from(state.openLines).join(", ") || "none"} | OFOs: ${JSON.stringify(state.gasCapsPct)}`
+          summary: `[${state.mode.toUpperCase()}] Open lines: ${Array.from(state.openLines).join(", ") || "none"} | OFOs: ${JSON.stringify(state.gasCapsPct)}`
         });
         renderScenarioPane();
       };
 
       document.getElementById("exportSessionJsonBtn").onclick = () => {
-        window.VoltboxScenarioBuilder.downloadJson(`voltbox-session-turn-${state.activeTurn}`, currentSessionPayload());
+        window.VoltboxScenarioBuilder.downloadJson(`voltbox-session-${state.mode}-turn-${state.activeTurn}`, currentSessionPayload());
       };
 
       document.getElementById("exportMdBtn").onclick = () => {
         const md = window.VoltboxDebrief.buildMarkdown(currentSessionPayload());
-        window.VoltboxDebrief.downloadText(`voltbox-debrief-turn-${state.activeTurn}.md`, md, "text/markdown");
+        window.VoltboxDebrief.downloadText(`voltbox-debrief-${state.mode}-turn-${state.activeTurn}.md`, md, "text/markdown");
       };
 
       document.getElementById("exportHtmlBtn").onclick = () => {
         const html = window.VoltboxDebrief.buildHtmlReport(currentSessionPayload());
-        window.VoltboxDebrief.downloadText(`voltbox-debrief-turn-${state.activeTurn}.html`, html, "text/html");
+        window.VoltboxDebrief.downloadText(`voltbox-debrief-${state.mode}-turn-${state.activeTurn}.html`, html, "text/html");
       };
 
       state.selected = { type: "bus", item: state.data.buses[0] };
