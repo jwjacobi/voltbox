@@ -32,7 +32,7 @@
     .brand h1 { margin: 0; font-size: 1.05rem; letter-spacing: 0.4px; color: var(--accent); }
     .brand span { font-size: 0.78rem; color: var(--muted); }
     .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    select, button, input[type="search"] {
+    select, button, input[type="search"], input[type="file"] {
       background: var(--card); color: var(--text); border: 1px solid var(--border);
       border-radius: 6px; padding: 6px 10px; font-size: 0.82rem;
     }
@@ -56,7 +56,7 @@
     .tabs { display: flex; border-bottom: 1px solid var(--border); }
     .tabs button {
       flex: 1; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
-      background: transparent; padding: 9px 6px; font-size: 0.8rem; font-weight: 600; color: var(--muted);
+      background: transparent; padding: 9px 6px; font-size: 0.78rem; font-weight: 600; color: var(--muted);
     }
     .tabs button.active { color: var(--text); border-bottom-color: var(--accent); background: rgba(56, 189, 248, 0.08); }
     .pane { flex: 1; overflow-y: auto; padding: 12px; }
@@ -125,8 +125,9 @@
       </div>
       <div class="tabs">
         <button id="tabInspector" class="active" type="button">Inspector</button>
-        <button id="tabDirectory" type="button">Bus Directory</button>
+        <button id="tabDirectory" type="button">Buses</button>
         <button id="tabOfo" type="button">Gas OFOs</button>
+        <button id="tabScenario" type="button">Scenario</button>
       </div>
       <div class="pane" id="paneInspector"></div>
       <div class="pane" id="paneDirectory" style="display:none;">
@@ -144,11 +145,41 @@
         <div class="list" id="busList"></div>
       </div>
       <div class="pane" id="paneOfo" style="display:none;"></div>
+      <div class="pane" id="paneScenario" style="display:none;">
+        <div style="font-size:0.82rem; font-weight:600; margin-bottom:6px;">Local Scenario JSON (Browser Only)</div>
+        <input id="scenarioFileInput" type="file" accept=".json" style="width:100%; margin-bottom:8px; font-size:0.78rem;" />
+        <div id="scenarioMeta" style="font-size:0.78rem; color:var(--muted); margin-bottom:10px;">
+          No scenario loaded — using baseline 50-bus state.
+        </div>
+
+        <div style="display:flex; gap:6px; margin-bottom:8px;">
+          <select id="turnSelect" style="flex:1;">
+            <option value="1">Turn 1</option>
+            <option value="2">Turn 2</option>
+            <option value="3">Turn 3</option>
+            <option value="4">Turn 4</option>
+            <option value="5">Turn 5</option>
+          </select>
+          <button id="applyTurnBtn" type="button">Apply Turn</button>
+        </div>
+
+        <div style="display:grid; gap:6px; margin-bottom:12px;">
+          <button id="logQueueBtn" type="button">Log Current Grid State to Turn</button>
+          <button id="exportSessionJsonBtn" type="button">Export Reusable Session JSON</button>
+          <button id="exportMdBtn" type="button">Download Markdown Debrief</button>
+          <button id="exportHtmlBtn" type="button">Download HTML Debrief</button>
+        </div>
+
+        <div style="font-size:0.78rem; color:var(--muted); font-weight:600; margin-bottom:4px;">Active Turn Guided Questions</div>
+        <div id="guidedQuestionsList" style="font-size:0.78rem; display:grid; gap:4px;"></div>
+      </div>
     </aside>
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="js/solver.js"></script>
+  <script src="js/scenario-builder.js"></script>
+  <script src="js/debrief.js"></script>
   <script>
     const CORRIDORS = ["Algonquin", "Iroquois", "TGP", "TCPL", "Transco", "M&NP"];
     const state = {
@@ -162,7 +193,9 @@
       openLines: new Set(),
       gasCapsPct: { Algonquin: 100, Iroquois: 100, TGP: 100, TCPL: 100, Transco: 100, "M&NP": 100 },
       selected: null,
-      solution: null
+      solution: null,
+      scenario: window.VoltboxScenarioBuilder ? window.VoltboxScenarioBuilder.createEmptyScenario() : null,
+      activeTurn: 1
     };
 
     const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([46.0, -72.5], 5);
@@ -306,7 +339,7 @@
     function renderInspector() {
       const el = document.getElementById("paneInspector");
       if (!state.selected) {
-        el.innerHTML = `<div style="color:var(--muted); font-size:0.84rem; line-height:1.5;">Select a bus or line on the map or in <strong>Bus Directory</strong> to inspect flows, OFO impacts, and breakers.</div>`;
+        el.innerHTML = `<div style="color:var(--muted); font-size:0.84rem; line-height:1.5;">Select a bus or line on the map or in <strong>Buses</strong> to inspect flows, OFO impacts, and breakers.</div>`;
         return;
       }
 
@@ -389,11 +422,62 @@
     }
 
     function setTab(name) {
-      const mapTabs = { Inspector: "paneInspector", Directory: "paneDirectory", Ofo: "paneOfo" };
-      ["Inspector", "Directory", "Ofo"].forEach(t => {
+      const mapTabs = {
+        Inspector: "paneInspector",
+        Directory: "paneDirectory",
+        Ofo: "paneOfo",
+        Scenario: "paneScenario"
+      };
+      ["Inspector", "Directory", "Ofo", "Scenario"].forEach(t => {
         document.getElementById("tab" + t).classList.toggle("active", t === name);
         document.getElementById(mapTabs[t]).style.display = t === name ? "block" : "none";
       });
+    }
+
+    function currentSessionPayload() {
+      return {
+        exportedAt: new Date().toISOString(),
+        openLines: Array.from(state.openLines),
+        gasCapsPct: { ...state.gasCapsPct },
+        scenario: state.scenario,
+        finalSolution: state.solution
+      };
+    }
+
+    function renderScenarioPane() {
+      const sc = state.scenario || {};
+      const br = sc.briefing || {};
+      const turnNum = state.activeTurn || 1;
+      const turnObj = (sc.turns || []).find(t => t.turn === turnNum) || {};
+
+      document.getElementById("scenarioMeta").innerHTML =
+        `<strong>${sc.title || "Untitled"}</strong> (${sc.mode || "seminar"})<br>` +
+        `Headline: ${br.headline || "—"} • Queue logs in Turn ${turnNum}: ${(turnObj.queueUpdates || []).length}`;
+
+      const qList = document.getElementById("guidedQuestionsList");
+      const qs = turnObj.guidedQuestions || [];
+      qList.innerHTML = qs.length
+        ? qs.map(q => `<div class="row" style="cursor:default;">${q}</div>`).join("")
+        : `<div style="color:var(--muted);">No guided questions in this turn JSON.</div>`;
+    }
+
+    function applyTurnInjects(turnNum) {
+      const sc = state.scenario;
+      if (!sc || !Array.isArray(sc.turns)) return;
+      const turnObj = sc.turns.find(t => t.turn === turnNum);
+      if (!turnObj || !turnObj.injects) return;
+
+      const inj = turnObj.injects;
+      (inj.lineTrips || []).forEach(lineId => state.openLines.add(lineId));
+      (inj.gasOfos || []).forEach(ofo => {
+        if (ofo.corridor && typeof ofo.capPct === "number") {
+          state.gasCapsPct[ofo.corridor] = Math.max(0, Math.min(100, ofo.capPct));
+        }
+      });
+
+      renderOfo();
+      renderScenarioPane();
+      solveAndRender();
     }
 
     window.selectBus = id => { const b = state.busMap.get(id); if (b) { state.selected = { type: "bus", item: b }; setTab("Inspector"); renderInspector(); renderDirectory(); } };
@@ -421,6 +505,47 @@
       document.getElementById("tabInspector").onclick = () => setTab("Inspector");
       document.getElementById("tabDirectory").onclick = () => setTab("Directory");
       document.getElementById("tabOfo").onclick = () => { setTab("Ofo"); renderOfo(); };
+      document.getElementById("tabScenario").onclick = () => { setTab("Scenario"); renderScenarioPane(); };
+
+      document.getElementById("scenarioFileInput").onchange = async e => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const parsed = JSON.parse(await file.text());
+        state.scenario = parsed;
+        state.activeTurn = 1;
+        document.getElementById("turnSelect").value = "1";
+        renderScenarioPane();
+      };
+
+      document.getElementById("turnSelect").onchange = e => {
+        state.activeTurn = Number(e.target.value) || 1;
+        renderScenarioPane();
+      };
+
+      document.getElementById("applyTurnBtn").onclick = () => applyTurnInjects(state.activeTurn);
+
+      document.getElementById("logQueueBtn").onclick = () => {
+        if (!window.VoltboxScenarioBuilder) return;
+        window.VoltboxScenarioBuilder.appendQueueUpdateToTurn(state.scenario, state.activeTurn, {
+          area: state.areaFocus,
+          summary: `Open lines: ${Array.from(state.openLines).join(", ") || "none"} | OFOs: ${JSON.stringify(state.gasCapsPct)}`
+        });
+        renderScenarioPane();
+      };
+
+      document.getElementById("exportSessionJsonBtn").onclick = () => {
+        window.VoltboxScenarioBuilder.downloadJson(`voltbox-session-turn-${state.activeTurn}`, currentSessionPayload());
+      };
+
+      document.getElementById("exportMdBtn").onclick = () => {
+        const md = window.VoltboxDebrief.buildMarkdown(currentSessionPayload());
+        window.VoltboxDebrief.downloadText(`voltbox-debrief-turn-${state.activeTurn}.md`, md, "text/markdown");
+      };
+
+      document.getElementById("exportHtmlBtn").onclick = () => {
+        const html = window.VoltboxDebrief.buildHtmlReport(currentSessionPayload());
+        window.VoltboxDebrief.downloadText(`voltbox-debrief-turn-${state.activeTurn}.html`, html, "text/html");
+      };
 
       state.selected = { type: "bus", item: state.data.buses[0] };
       solveAndRender();
