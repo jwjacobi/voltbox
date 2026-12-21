@@ -119,6 +119,7 @@
       <select id="areaFilter" title="Focus on one area (dims others)">
         <option value="ALL">Focus: All Areas</option>
       </select>
+      <button id="toggleAdmin1" class="active" type="button">States/Prov</button>
       <button id="toggleAreas" class="active" type="button">Area Outlines</button>
       <button id="toggleLabels" class="active" type="button">Labels</button>
       <button id="toggleFlows" class="active" type="button">Flow Anim</button>
@@ -249,6 +250,7 @@
       areaFocus: "ALL",
       roleFilter: "ALL",
       searchQuery: "",
+      showAdmin1: true,
       showAreas: true,
       showLabels: true,
       showFlows: true,
@@ -264,6 +266,7 @@
     const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([46.0, -72.5], 5);
 
     const basemapLayer = L.layerGroup().addTo(map);
+    const admin1Layer = L.layerGroup().addTo(map);
     const areaLayer = L.layerGroup().addTo(map);
     const refGuides = {
       type: "FeatureCollection",
@@ -310,6 +313,28 @@
         basemapLayer.bringToBack();
       } catch (_) {
         // Keep offline fallback vector guides if external CDN is unavailable.
+      }
+    }
+
+    async function loadAdmin1Boundaries() {
+      try {
+        const res = await fetch("data/npcc_admin1.geojson", { cache: "no-store" });
+        if (!res.ok) return;
+        const geo = await res.json();
+        L.geoJSON(geo, {
+          interactive: false,
+          style: {
+            color: "#475569",
+            weight: 0.85,
+            opacity: 0.75,
+            fill: false
+          }
+        }).addTo(admin1Layer);
+        if (!state.showAdmin1 && map.hasLayer(admin1Layer)) {
+          map.removeLayer(admin1Layer);
+        }
+      } catch (_) {
+        // Leave basemap intact if local admin-1 file is absent.
       }
     }
 
@@ -668,6 +693,15 @@
       };
 
       areaSel.onchange = e => { state.areaFocus = e.target.value; renderAreaBoundaries(); renderMap(); renderDirectory(); };
+      document.getElementById("toggleAdmin1").onclick = e => {
+        state.showAdmin1 = !state.showAdmin1;
+        e.target.classList.toggle("active", state.showAdmin1);
+        if (state.showAdmin1) {
+          if (!map.hasLayer(admin1Layer)) map.addLayer(admin1Layer);
+        } else {
+          if (map.hasLayer(admin1Layer)) map.removeLayer(admin1Layer);
+        }
+      };
       document.getElementById("toggleAreas").onclick = e => { state.showAreas = !state.showAreas; e.target.classList.toggle("active", state.showAreas); renderAreaBoundaries(); };
       document.getElementById("roleFilter").onchange = e => { state.roleFilter = e.target.value; renderDirectory(); };
       document.getElementById("searchBox").oninput = e => { state.searchQuery = e.target.value.toLowerCase().trim(); renderDirectory(); };
@@ -727,6 +761,7 @@
       state.selected = { type: "bus", item: state.data.buses[0] };
       solveAndRender();
       loadNaturalEarthBackdrop();
+      loadAdmin1Boundaries();
       setInterval(tickFlows, 120);
     }
 
