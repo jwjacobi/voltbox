@@ -197,6 +197,7 @@
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/topojson-client@3/dist/topojson-client.min.js"></script>
   <script src="js/solver.js"></script>
   <script src="js/scenario-builder.js"></script>
   <script src="js/debrief.js"></script>
@@ -262,12 +263,13 @@
 
     const map = L.map("map", { zoomControl: true, preferCanvas: true }).setView([46.0, -72.5], 5);
 
+    const basemapLayer = L.layerGroup().addTo(map);
     const areaLayer = L.layerGroup().addTo(map);
     const refGuides = {
       type: "FeatureCollection",
       features: [{
         type: "Feature",
-        properties: { name: "Reference Coast & Border" },
+        properties: { name: "Fallback Coast & Border" },
         geometry: {
           type: "MultiLineString",
           coordinates: [
@@ -277,12 +279,39 @@
         }
       }]
     };
-    L.geoJSON(refGuides, { style: { color: "#1e293b", weight: 1.2, opacity: 0.7, dashArray: "5 4" }, interactive: false }).addTo(map);
+    const fallbackGuidesLayer = L.geoJSON(refGuides, {
+      style: { color: "#1e293b", weight: 1.2, opacity: 0.65, dashArray: "5 4" },
+      interactive: false
+    }).addTo(basemapLayer);
 
     const lineLayer = L.layerGroup().addTo(map);
     const flowLayer = L.layerGroup().addTo(map);
     const busLayer = L.layerGroup().addTo(map);
     let flowPhase = 0;
+
+    async function loadNaturalEarthBackdrop() {
+      if (!window.topojson) return;
+      try {
+        const res = await fetch("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-50m.json", { cache: "force-cache" });
+        if (!res.ok) return;
+        const topo = await res.json();
+        const countries = window.topojson.feature(topo, topo.objects.countries);
+        basemapLayer.removeLayer(fallbackGuidesLayer);
+        L.geoJSON(countries, {
+          interactive: false,
+          style: {
+            color: "#334155",
+            weight: 1.0,
+            opacity: 0.72,
+            fillColor: "#0f172a",
+            fillOpacity: 0.58
+          }
+        }).addTo(basemapLayer);
+        basemapLayer.bringToBack();
+      } catch (_) {
+        // Keep offline fallback vector guides if external CDN is unavailable.
+      }
+    }
 
     function syncModeBadge() {
       const badge = document.getElementById("modeBadge");
@@ -314,10 +343,10 @@
         const focused = state.areaFocus === "ALL" || state.areaFocus === areaId;
         const poly = L.polygon(cfg.coords, {
           color: cfg.color,
-          weight: focused ? 2.4 : 1.2,
-          opacity: focused ? 0.92 : 0.25,
+          weight: focused ? 1.6 : 0.9,
+          opacity: focused ? 0.78 : 0.22,
           fillColor: cfg.color,
-          fillOpacity: focused ? (state.areaFocus === areaId ? 0.14 : 0.05) : 0.015,
+          fillOpacity: focused ? (state.areaFocus === areaId ? 0.10 : 0.03) : 0.01,
           interactive: false
         });
         poly.addTo(areaLayer);
@@ -697,6 +726,7 @@
 
       state.selected = { type: "bus", item: state.data.buses[0] };
       solveAndRender();
+      loadNaturalEarthBackdrop();
       setInterval(tickFlows, 120);
     }
 
